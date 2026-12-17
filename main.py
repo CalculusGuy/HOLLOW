@@ -3,12 +3,18 @@ import sys
 import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 try:
-    from colorama import init, Fore
+    from colorama import init, Fore, Style
     init(autoreset=True)
 except ImportError:
     sys.exit("Please install requirements: pip install requests colorama")
 
-from core.fingerprint import detect_waf, find_origin_ip, resolve_subdomains, validate_origin_ips
+from core.fingerprint import (
+    detect_waf,
+    find_origin_ip,
+    resolve_subdomains,
+    validate_origin_ips,
+    request_with_backoff,
+)
 from core.bypass import suggest_bypass, generate_mutations
 
 
@@ -17,10 +23,15 @@ def test_single_payload(name, mutated_payload, target, headers):
     Worker function: tests one mutated payload against the target.
     Returns a dict describing the outcome. Never raises — all
     connection/timeout errors are caught and reported as failures.
+
+    Routed through request_with_backoff() so a 429/503 rate-limit
+    response during mutation testing gets the same exponential
+    backoff + UA rotation treatment as detect_waf()'s requests,
+    instead of being misread as a normal WAF block.
     """
     test_url = f"{target}?test={mutated_payload}"
     try:
-        response = requests.get(test_url, headers=headers, timeout=5)
+        response = request_with_backoff(test_url, headers=headers, timeout=5)
         if response.status_code == 200:
             return {
                 "name": name,
@@ -99,11 +110,31 @@ def run_mutation_tests(mutations, target, headers, max_workers=10):
     return winning_result
 
 
+def print_banner():
+    """Prints HOLLOW's startup ASCII banner, version, tagline, author and repo link."""
+    banner = rf"""{Fore.CYAN}{Style.BRIGHT}
+  _    _  ____  _      _      ______          __
+ | |  | |/ __ \| |    | |    / __ \ \        / /
+ | |__| | |  | | |    | |   | |  | \ \  /\  / / 
+ |  __  | |  | | |    | |   | |  | |\ \/  \/ /  
+ | |  | | |__| | |____| |___| |__| | \  /\  /   
+ |_|  |_|\____/|______|______\____/   \/  \/    
+{Style.RESET_ALL}{Fore.WHITE}{Style.BRIGHT}        v3.0 — {Fore.RED}WAF Fingerprinting & Bypass Profiler{Style.RESET_ALL}
+{Fore.CYAN}        Created by Nilanjan Chowdhury (@CalculusGuy){Style.RESET_ALL}
+{Fore.MAGENTA}        github.com/CalculusGuy/HOLLOW{Style.RESET_ALL}
+"""
+    print(banner)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Hollow - WAF Fingerprinting & Bypass Profiler")
     parser.add_argument("-t", "--target", required=True, help="Target URL (e.g., https://example.com)")
     parser.add_argument("--mutate", action="store_true", help="Attempt automated payload mutations to bypass WAF")
+    parser.add_argument("--no-banner", action="store_true", help="Suppress the startup banner (useful for scripting/CI)")
     args = parser.parse_args()
+
+    if not args.no_banner:
+        print_banner()
 
     target = args.target
     if not target.startswith("http"):
@@ -128,13 +159,14 @@ def main():
     else:
         print(f"{Fore.GREEN}[+] Attack payload passed through (Status: {result['attack_status']})")
 
-    # --- MUTATION LOGIC (now concurrent, fail-fast) ---
+    # --- MUTATION LOGIC (now concurrent, fail-fast, rate-limit resilient) ---
     if args.mutate and result["blocked"]:
         print(f"\n{Fore.CYAN}[*] --mutate flag detected. Generating payload mutations...")
         original_payload = "<script>alert(1)</script>' OR 1=1 --"
         mutations = generate_mutations(original_payload)
 
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+        from core.fingerprint import USER_AGENTS
+        headers = {"User-Agent": USER_AGENTS[0]}
 
         print(f"{Fore.CYAN}[*] Testing {len(mutations)} mutations concurrently (max 10 workers)...")
         winner = run_mutation_tests(mutations, target, headers, max_workers=10)
