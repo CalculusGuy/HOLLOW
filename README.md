@@ -1,11 +1,12 @@
+<div align="center">
+
 # ⚔️ HOLLOW v3
 
 ### WAF Fingerprinting & Bypass Profiler
 
 **Red Team Reconnaissance · Behavioral Fingerprinting · Evasion Intelligence**
 
-<div align="center">
-
+</div>
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://python.org)
 [![Red Teaming](https://img.shields.io/badge/Red_Teaming-DC2626?style=for-the-badge)](https://github.com/CalculusGuy/Hollow)
 [![License](https://img.shields.io/badge/License-MIT-F59E0B?style=for-the-badge)](LICENSE)
