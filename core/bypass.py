@@ -39,5 +39,19 @@ def generate_mutations(payload):
     
     # 4. Inline Comments (Breaks SQLi signatures)
     mutations["Inline Comments"] = payload.replace(" ", "/**/")
-    
+
+    # 5. Double URL Encoding (defeats WAFs that only decode once)
+    mutations["Double URL Encoded"] = urllib.parse.quote(urllib.parse.quote(payload))
+
+    # 6. Null Byte Injection (can truncate signature matching in older/naive filters)
+    mutations["Null Byte Injected"] = payload.replace("<", "%00<").replace("'", "%00'")
+
+    # 7. Whitespace-to-Tab Substitution (breaks signatures anchored on literal spaces)
+    mutations["Tab Substituted"] = payload.replace(" ", "\t")
+
+    # 8. HTML Entity Encoding (for the HTML/script portion of the payload)
+    mutations["HTML Entity Encoded"] = (
+        payload.replace("<", "&lt;").replace(">", "&gt;").replace("'", "&#39;")
+    )
+
     return mutations
