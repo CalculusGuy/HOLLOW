@@ -1,6 +1,7 @@
 import requests
 import socket
 import ipaddress
+import time
 import json
 
 try:
@@ -35,6 +36,102 @@ CLOUDFLARE_IPV4_RANGES = [
 ]
 
 
+# Realistic desktop browser User-Agents (Chrome/Firefox/Safari on Windows/Mac),
+# rotated through on each retry after a detected rate limit.
+USER_AGENTS = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) Gecko/20100101 Firefox/121.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:121.0) Gecko/20100101 Firefox/121.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15",
+]
+
+RATE_LIMIT_STATUS_CODES = (429, 503)
+
+RATE_LIMIT_PHRASES = [
+    "rate limit",
+    "too many requests",
+    "you are being rate limited",
+]
+
+
+def _is_rate_limited(response):
+    """Detects whether a response looks like a rate-limit / IP-ban
+    response rather than a normal WAF block."""
+    if response.status_code in RATE_LIMIT_STATUS_CODES:
+        return True
+
+    body = response.text.lower()
+
+    if any(phrase in body for phrase in RATE_LIMIT_PHRASES):
+        return True
+
+    # "Access denied by cloudflare" alone can just be a normal WAF block page,
+    # so only treat it as a rate-limit signal if the body also mentions
+    # rate/limit/throttle in the same page.
+    if "access denied by cloudflare" in body and any(
+        kw in body for kw in ("rate", "limit", "throttle")
+    ):
+        return True
+
+    return False
+
+
+def request_with_backoff(url, headers=None, method="get", timeout=5, max_retries=3, **kwargs):
+    """
+    Thin wrapper around requests.<method>() that adds rate-limit /
+    IP-ban resilience:
+
+      - Detects 429/503 and rate-limit-flavored response bodies.
+      - On detection, backs off with exponential delay (2s, 4s, 8s...)
+        and rotates to the next User-Agent in USER_AGENTS before retrying.
+      - Retries up to `max_retries` times, then gives up and returns
+        whatever the last response was (so the caller can treat it as
+        a normal block/failure).
+      - Connection-level errors (timeouts, DNS failures, etc.) are
+        retried the same way rather than immediately raising, up to
+        max_retries, then re-raised to the caller.
+
+    Returns a requests.Response. Raises requests.exceptions.RequestException
+    only if every attempt fails at the connection level.
+    """
+    headers = dict(headers or {})
+    request_func = getattr(requests, method.lower())
+
+    delay = 2
+    last_exception = None
+    response = None
+
+    for attempt in range(max_retries + 1):
+        try:
+            response = request_func(url, headers=headers, timeout=timeout, **kwargs)
+        except requests.exceptions.RequestException as e:
+            last_exception = e
+            if attempt == max_retries:
+                raise
+            time.sleep(delay)
+            delay *= 2
+            continue
+
+        if _is_rate_limited(response) and attempt < max_retries:
+            print(f"[!] Rate limit hit (Status: {response.status_code}). "
+                  f"Backing off for {delay}s and rotating UA...")
+            time.sleep(delay)
+            delay *= 2
+            headers["User-Agent"] = USER_AGENTS[(attempt + 1) % len(USER_AGENTS)]
+            continue
+
+        # Either not rate-limited, or we're out of retries — return
+        # whatever we have and let the caller decide what to do with it.
+        return response
+
+    # Only reachable if every attempt raised and the last one didn't re-raise
+    # (defensive; shouldn't normally happen given the raise above).
+    if last_exception:
+        raise last_exception
+    return response
+
+
 def _is_cloudflare_ip(ip):
     """Returns True if the given IPv4 address falls inside a known
     Cloudflare range. Non-IPv4 or malformed input is treated as
@@ -61,14 +158,14 @@ def detect_waf(url):
         "imperva": ["incapsula", "x-iinfo"]
     }
 
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    headers = {"User-Agent": USER_AGENTS[0]}
     payload = "<script>alert(1)</script>' OR 1=1 --"
     target_url = f"{url}?test={payload}"
 
     try:
-        baseline = requests.get(url, headers=headers, timeout=5)
-        attack = requests.get(target_url, headers=headers, timeout=5)
-        
+        baseline = request_with_backoff(url, headers=headers, timeout=5)
+        attack = request_with_backoff(target_url, headers=headers, timeout=5)
+
         detected_waf = "Unknown / Generic WAF"
         blocked = False
 
@@ -177,7 +274,7 @@ def validate_origin_ips(domain, resolved_subdomains):
     Returns a list of dicts describing each confirmed exposed origin.
     """
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+        "User-Agent": USER_AGENTS[0],
         "Host": domain,
     }
 
@@ -198,7 +295,7 @@ def validate_origin_ips(domain, resolved_subdomains):
         resp = None
         test_url = f"http://{ip}/"
         try:
-            resp = requests.get(
+            resp = request_with_backoff(
                 test_url,
                 headers=headers,
                 timeout=5,
@@ -209,7 +306,7 @@ def validate_origin_ips(domain, resolved_subdomains):
             # cert won't match the raw IP).
             try:
                 test_url = f"https://{ip}/"
-                resp = requests.get(
+                resp = request_with_backoff(
                     test_url,
                     headers=headers,
                     timeout=5,
@@ -227,7 +324,7 @@ def validate_origin_ips(domain, resolved_subdomains):
         )
 
         if resp.status_code < 400 and not looks_like_cf_block_page:
-            print(f"    [🔥] EXPOSED ORIGIN IP FOUND: {ip} (Bypasses WAF!) — via {sub}, status {resp.status_code}")
+            print(f"    [\U0001F525] EXPOSED ORIGIN IP FOUND: {ip} (Bypasses WAF!) — via {sub}, status {resp.status_code}")
             findings.append({
                 "subdomain": sub,
                 "ip": ip,
