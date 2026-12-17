@@ -1,4 +1,4 @@
-<div align="center">
+ <div align="center">
 
 # ⚔️ HOLLOW v3
 
@@ -6,7 +6,6 @@
 
 **Red Team Reconnaissance · Behavioral Fingerprinting · Evasion Intelligence**
 
-</div>
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://python.org)
 [![Red Teaming](https://img.shields.io/badge/Red_Teaming-DC2626?style=for-the-badge)](https://github.com/CalculusGuy/Hollow)
 [![License](https://img.shields.io/badge/License-MIT-F59E0B?style=for-the-badge)](LICENSE)
@@ -77,35 +76,35 @@ HOLLOW/
 ### Workflow
 
 ```text
-          Target URL
-              |
-              v
-       Baseline Probing
-              |
-              v
-      WAF Fingerprinting
-              |
-              v
-       Block Detection
-              |
-       +------+------+
-       |             |
-       v             v
-   --mutate       --evade
-       |             |
-       v             v
-  Payload Tests   Header Tests
-       |             |
-       +------+------+
-              |
-              v
-      Origin IP Discovery
-              |
-              v
-      Candidate Validation
-              |
-              v
-     Evasion Intelligence
+              Target URL
+                  |
+                  v
+           Baseline Probing
+                  |
+                  v
+          WAF Fingerprinting
+                  |
+                  v
+           Block Detection
+                  |
+          +-------+-------+
+          |               |
+          v               v
+       --mutate         --evade
+          |               |
+          v               v
+     Payload Tests    Header Tests
+          |               |
+          +-------+-------+
+                  |
+                  v
+          Origin IP Discovery
+                  |
+                  v
+          Candidate Validation
+                  |
+                  v
+         Evasion Intelligence
 ```
 
 ---
@@ -222,7 +221,7 @@ python main.py -t https://example.com --mutate --evade
 ## 🧠 Supported WAFs & Intelligence
 
 | WAF | Detection Indicators | Testing Intelligence |
-|---|---|---|
+|:---|:---|:---|
 | Cloudflare | `cf-ray`, Cloudflare headers, block pages | Origin discovery, encoding analysis |
 | AWS WAF | AWS-related headers and response signatures | Request normalization, chunked encoding |
 | F5 BIG-IP | BIG-IP and F5 signatures | Encoding and HTTP method handling |
